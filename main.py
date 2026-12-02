@@ -33,6 +33,23 @@ def build_process_ids(tables, start_id):
     return parsed
 
 
+def _enable_paste(widget):
+    """Вставка из буфера по Ctrl+V и Cmd+V работает на любом виджете ввода."""
+    def paste(event):
+        try:
+            text = widget.clipboard_get()
+        except tk.TclError:
+            return "break"
+        try:
+            widget.delete("sel.first", "sel.last")
+        except tk.TclError:
+            pass
+        widget.insert("insert", text)
+        return "break"
+    for sequence in ("<Control-v>", "<Control-V>", "<Command-v>", "<Command-V>"):
+        widget.bind(sequence, paste)
+
+
 def _remove_tree(path):
     if not os.path.isdir(path):
         return True
@@ -199,10 +216,14 @@ class App(tk.Tk):
         files = ttk.LabelFrame(container, text="Файлы", padding=8)
         files.pack(fill=tk.X)
         ttk.Label(files, text="Файл Excel:").grid(row=0, column=0, sticky=tk.W)
-        ttk.Entry(files, textvariable=self.excel_var).grid(row=0, column=1, sticky=tk.EW, padx=4)
+        excel_entry = ttk.Entry(files, textvariable=self.excel_var)
+        _enable_paste(excel_entry)
+        excel_entry.grid(row=0, column=1, sticky=tk.EW, padx=4)
         ttk.Button(files, text="Обзор…", command=self._choose_excel).grid(row=0, column=2)
         ttk.Label(files, text="Каталог вывода:").grid(row=1, column=0, sticky=tk.W)
-        ttk.Entry(files, textvariable=self.out_var).grid(row=1, column=1, sticky=tk.EW, padx=4)
+        out_entry = ttk.Entry(files, textvariable=self.out_var)
+        _enable_paste(out_entry)
+        out_entry.grid(row=1, column=1, sticky=tk.EW, padx=4)
         ttk.Button(files, text="Обзор…", command=self._choose_out).grid(row=1, column=2)
         files.columnconfigure(1, weight=1)
         tables_frame = ttk.LabelFrame(container, text="Таблицы", padding=8)
@@ -328,6 +349,7 @@ class App(tk.Tk):
         ttk.Label(wrapper, text="Начальный ID (SRC первой таблицы):").grid(
             row=1, column=0, sticky=tk.W)
         entry = ttk.Entry(wrapper, textvariable=start_var, width=24)
+        _enable_paste(entry)
         entry.grid(row=1, column=1, sticky=tk.EW, padx=(8, 0))
         wrapper.columnconfigure(1, weight=1)
         buttons = ttk.Frame(wrapper)
