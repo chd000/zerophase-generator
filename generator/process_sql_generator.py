@@ -27,7 +27,7 @@ def generate_process_sql(
             process_id = _process_id(settings, table, stage)
             mapping = table.mapping_name_for(stage)
             rows.append(
-                "({}, NULL, '{}', {}, {}, '{}', '{}', '{}', '{}', {}, '{}')".format(
+                "{}, NULL, '{}', {}, {}, '{}', '{}', '{}', '{}', {}, '{}'".format(
                     process_id,
                     mapping,
                     settings.dwh_process_tail[0],
@@ -42,6 +42,7 @@ def generate_process_sql(
             )
     if not rows:
         return ""
-    return "INSERT INTO {} VALUES\r\n{}\r\n;\r\n".format(
-        settings.dwh_process_table, ",\r\n".join(rows)
-    )
+    return "\r\n".join(
+        "INSERT INTO {} VALUES ({});".format(settings.dwh_process_table, row)
+        for row in rows
+    ) + "\r\n"

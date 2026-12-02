@@ -37,7 +37,7 @@ generator/
   xml_generator.py               SRC/DLT/TGT mapping XML, data type parser, ODS$*/DWH$* technical fields
   ddl_generator.py               CREATE TABLE for SRC/DLT/TGT (via _build_fields from xml_generator);
                                  STG_* columns (stg_attributes) go into the TGT CREATE TABLE only
-  process_sql_generator.py       dwh_process.sql: multi-row INSERT, 3 rows (SRC/DLT/TGT) per table
+  process_sql_generator.py       dwh_process.sql: one INSERT per row, 3 rows (SRC/DLT/TGT) per table
   workflow_generator.py          table workflow (token @@...@@ substitution into template), _process_id
   workflow_template.py           large XML template of the table workflow
   master_workflow_generator.py   schema control workflow (wf_load_prm_ODS_<schema>)
@@ -68,11 +68,12 @@ Headers of sheets are searched in the **first 5 rows** (the header block may spa
 ### Naming rules (change only on explicit request from the owner!)
 
 - Base name (`_ods_base` in `models.py`) — the incremental name: `ODS_..._INC`/`ODS_..._SRC` → cut the suffix. If the incremental column is empty, the target table `ODS_..._TGT` is used (description format relies on this); if both empty — `ODS_<Schema>_<Table>_INC`.
+- **SCT-first swap** (`_swap_sct` in `models.py`, applied via `_ods_base_sct_first`): produced names only (src/dlt/tgt names, `base_name`, mappings, worklets, DDL tables/file names, DWH_PROCESS, reject files `ods_@@STEM@@_*.bad`) get `ODS_<SYS>_SCT_<REST>` → `ODS_SCT_<SYS>_<REST>` (e.g. 2730: `ODS_CPRA_SCT_CPRCIOTT` → `ODS_SCT_CPRA_CPRCIOTT`; for 3714 `ODS_SCT_TROK_*` it is identity). NOT swapped: `workflow_stem`/wf names (`wf_ODS_CPRA_SCT_*`, master list `$$wf_TAB_NAME` = `workflow_stem[4:]`), Sql Query source reference `table.schema.table` (`CPRA_SCT.CPRCIOTT`, xml_generator.py `_sql_query`), control workflow name `wf_load_prm_ODS_<schema>` (from `table.schema`).
 - Mappings: `MAP_<src/dlt/tgt name>`; worklets: `wk_<src name without _SRC>_SRC/_DLT/_TGT`; DDL file: `<src name without _SRC>.sql`.
 - **Table workflow**: `wf_ + workflow_stem` (`models.py`; `workflow_stem` uses `table.workflow` when set, else `_ods_base`):
   - new format (the incremental column value ends with `_SRC`) → team suffix is included: `wf_ODS_EXAMPLE_TABLE1_SM2`;
   - old format → as before: `wf_ODS_<Schema>_<Table>` (base_name);
-  - description format → from "Таблица SCT" (`<schema>.<source table>`, e.g. `TROK_SCT.CSSCEFI`): `_load_description` sets `table.workflow = "ODS_" + schema + "_" + table` → `wf_ODS_TROK_SCT_CSSCEFI` (mappings/DDL stay literal from the target name `ODS_SCT_TROK_CSSCEFI_*`).
+  - description format → from "Таблица SCT" (`<schema>.<source table>`, e.g. `TROK_SCT.CSSCEFI`): `_load_description` sets `table.workflow = "ODS_" + schema + "_" + table` → `wf_ODS_TROK_SCT_CSSCEFI` (mappings/DDL stay from the target name with SCT-first swap: `ODS_CPRA_SCT_CPRCIOTT_TGT` → `ODS_SCT_CPRA_CPRCIOTT_*`, `ODS_SCT_TROK_CSSCEFI_TGT` stays as is).
 - **Control workflow** starts table workflows by name: command `pmcmd startworkflow ... wf_ODS_$$wf_TAB_NAME`, and `$$wf_TAB_NAME` comes from the table list (`master_workflow_generator.py`) — this list is **always kept in sync** with workflow_stem. If you change the workflow naming rule, change it there too.
 - `wf_load_prm_ODS_<SCHEMA>` — control workflow name; independent of the format.
 
@@ -83,7 +84,7 @@ Headers of sheets are searched in the **first 5 rows** (the header block may spa
 3. **PK**: DLT/TGT require at least one attribute with `Y` in the PK column (Latin `Y` only); without it `[ERROR] ... PK attributes required`, SRC is generated with a warning. A frequent source of user questions.
 4. **Oracle reserved names** `DATE/TYPE/NUMBER/INDEX` are renamed in ports (`DTE/TPE/NMBR/INDX`) and quoted in the SRC Sql Query.
 5. **Process ID**: one **starting** ID for the whole run (GUI dialog field / `--process-id` CLI flag). `build_process_ids` in `main.py` numbers stages in sheet order across all tables: SRC=n, DLT=n+1, TGT=n+2, next table SRC=n+3 … Empty/non-numeric — fallback stubs from settings (`wk_process_id_src/_dlt/_tgt`). The same numbering lands in the workflows and in `dwh_process.sql`.
-6. **dwh_process.sql** (`process_sql_generator.py`): multi-row `INSERT INTO DWH_PROCESS VALUES\r\n(...),\r\n(...)\r\n;\r\n`, one row per (SRC/DLT/TGT) per table; format `(ID, NULL, 'MAP_...', 100, -1, 'MAP_...', 'N', 'F', 'PREFIX', 1, 'A')`. PREFIX = first schema segment != "SCT" (`CPRA_SCT`→`CPRA`, `TROK_SCT`→`TROK`; override `dwh_process_schema_prefix`); tail constants in `dwh_process_tail`. Written to `<out>/<SCHEMAS>/sql/dwh_process.sql` (schemas joined with `+`).
+6. **dwh_process.sql** (`process_sql_generator.py`): one standalone `INSERT INTO DWH_PROCESS VALUES (...);` per row (Oracle rejects the multi-row `VALUES (...), (...)` syntax before 23ai), 3 rows (SRC/DLT/TGT) per table; format `(ID, NULL, 'MAP_...', 100, -1, 'MAP_...', 'N', 'F', 'PREFIX', 1, 'A')`. PREFIX = first schema segment != "SCT" (`CPRA_SCT`→`CPRA`, `TROK_SCT`→`TROK`; override `dwh_process_schema_prefix`); tail constants in `dwh_process_tail`. Written to `<out>/<SCHEMAS>/sql/dwh_process.sql` (schemas joined with `+`).
 7. **GUI log** cannot be edited but can be selected and copied (Ctrl+C/Cmd+C/context menu) — input blocking is done via `bind("<Key>")` returning `"break"`, not via `state=DISABLED`.
 
 ## Environment configuration
