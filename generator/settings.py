@@ -38,3 +38,7 @@ class GeneratorSettings:
     wk_process_id_src: int = 1000008927  # $$wk_PROCESS_ID в worklet SRC (DEFINE_VAR)
     wk_process_id_dlt: int = 1000008928  # $$wk_PROCESS_ID в worklet DLT (DEFINE_VAR)
     wk_process_id_tgt: int = 1000008929  # $$wk_PROCESS_ID в worklet TGT (DEFINE_VAR)
+
+    dwh_process_table: str = "DWH_PROCESS"  # имя таблицы процессов в SQL-скрипте
+    dwh_process_schema_prefix: str = ""  # схема-префикс в SQL; пусто — первый сегмент схемы таблицы, отличный от SCT
+    dwh_process_tail: tuple = (100, -1, "N", "F", 1, "A")  # константные значения после двух имён маппинга

@@ -22,13 +22,24 @@ class SourceTable:
     workflow: str = ""
     comment: str = ""
     attributes: List[SourceAttribute] = field(default_factory=list)
+    stg_attributes: List[SourceAttribute] = field(default_factory=list)
+
+    @property
+    def _ods_base(self) -> str:
+        inc = self.inc_table.strip()
+        if inc:
+            upper = inc.upper()
+            if upper.endswith("_INC") or upper.endswith("_SRC"):
+                return inc[:-4]
+            return inc
+        tgt = self.tgt_table.strip()
+        if tgt.upper().endswith("_TGT"):
+            return tgt[:-4]
+        return "ODS_{}_{}".format(self.schema.strip(), self.table.strip())
 
     @property
     def src_name(self) -> str:
-        base = self.inc_table.strip() or "ODS_{}_{}".format(self.schema.strip(), self.table.strip())
-        if base.upper().endswith("_INC"):
-            base = base[:-4] + "_SRC"
-        return base
+        return self._ods_base + "_SRC"
 
     @property
     def mapping_name(self) -> str:
@@ -36,31 +47,22 @@ class SourceTable:
 
     @property
     def base_name(self) -> str:
-        return "ODS_{}_{}".format(self.schema.strip(), self.table.strip()).upper()
+        return self._ods_base.upper()
 
     @property
     def workflow_stem(self) -> str:
-        if self.inc_table.strip().upper().endswith("_SRC"):
-            src = self.src_name.strip()
-            return src[:-4] if src.upper().endswith("_SRC") else src
-        return self.base_name
+        return self._ods_base
 
     @property
     def dlt_name(self) -> str:
-        src = self.src_name
-        if src.upper().endswith("_SRC"):
-            return src[:-4] + "_DLT"
-        return src + "_DLT"
+        return self._ods_base + "_DLT"
 
     @property
     def tgt_name(self) -> str:
         base = self.tgt_table.strip()
         if base:
             return base
-        src = self.src_name
-        if src.upper().endswith("_SRC"):
-            return src[:-4] + "_TGT"
-        return src + "_TGT"
+        return self._ods_base + "_TGT"
 
     def stage_table_name(self, stage: str) -> str:
         if stage == "SRC":

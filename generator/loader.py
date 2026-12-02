@@ -1,11 +1,13 @@
 import re
 from typing import List, Tuple
 
-from .excel_reader import read_sheets
+from .excel_reader import read_sheets, sheet_names
 from .models import SourceAttribute, SourceTable
 
 SHEET_TABLES = "Таблицы источника"
 SHEET_ATTRIBUTES = "Атрибуты источника"
+SHEET_ATTRIBUTES_PREFIX = "Атрибуты источ"
+SHEET_DESCRIPTION = "Описание таблиц"
 
 _WS_RE = re.compile(r"\s+")
 _STAGE_SUFFIX_RE = re.compile(r"(?:^|[^A-ZА-ЯЁ])(SRC|DLT|TGT)$", re.IGNORECASE)
@@ -24,6 +26,15 @@ _TABLE_TITLES = (
     "Workflow IPC",
     "Комментарий",
     "Комментарии",
+)
+
+_DESCRIPTION_TITLES = (
+    "Таблица",
+    "Таблица SCT",
+    "Таблица таргет",
+    "Атрибуты источника",
+    "Тип данных",
+    "PK",
 )
 
 _ATTRIBUTE_TITLES = (
@@ -134,10 +145,26 @@ def _attribute_columns(headers: dict) -> dict:
     }
 
 
-def load_source_tables(xlsx_path: str) -> List[SourceTable]:
-    sheets = read_sheets(xlsx_path, [SHEET_TABLES, SHEET_ATTRIBUTES])
+def _description_columns(headers: dict) -> dict:
+    return {
+        "table": _column_for(headers, ("Таблица",)),
+        "schema_table": _column_for(headers, ("Таблица SCT",)),
+        "tgt_table": _column_for(headers, ("Таблица таргет",)),
+        "name": _column_for(headers, ("Атрибуты источника",)),
+        "data_type": _column_for(headers, ("Тип данных",)),
+        "pk": _column_for(headers, ("PK",)),
+    }
+
+
+def _attribute_sheets(xlsx_path: str) -> List[str]:
+    found = sheet_names(xlsx_path)
+    return [name for name in found if name.strip().startswith(SHEET_ATTRIBUTES_PREFIX)]
+
+
+def _load_standard(xlsx_path: str) -> List[SourceTable]:
+    wanted = [SHEET_TABLES] + _attribute_sheets(xlsx_path)
+    sheets = read_sheets(xlsx_path, wanted)
     table_rows, table_red = sheets[SHEET_TABLES]
-    attribute_rows, attribute_red = sheets[SHEET_ATTRIBUTES]
     table_headers, table_start = _split_header(table_rows, _TABLE_TITLES, allow_stage=True)
     table_cols = _table_columns(table_headers)
     tables = []
@@ -155,38 +182,106 @@ def load_source_tables(xlsx_path: str) -> List[SourceTable]:
             workflow=_text(cells, table_cols["workflow"]),
             comment=_text(cells, table_cols["comment"]),
         )
-        if table.table or table.inc_table:
+        if table.table or table.inc_table or table.tgt_table:
             tables.append(table)
-    attribute_headers, attribute_start = _split_header(attribute_rows, _ATTRIBUTE_TITLES)
-    attribute_cols = _attribute_columns(attribute_headers)
+    attribute_titles = set(_ATTRIBUTE_TITLES)
     by_key = {(t.schema.upper(), t.table.upper()): t for t in tables}
     red_attribute_keys = set()
-    for index, cells in enumerate(attribute_rows[attribute_start:], start=attribute_start):
-        key = (
-            _identifier(cells, attribute_cols["schema"]).upper(),
-            _identifier(cells, attribute_cols["table"]).upper(),
-        )
-        if attribute_red[index]:
-            if any(key):
-                red_attribute_keys.add(key)
-            continue
-        name = _unquoted(_identifier(cells, attribute_cols["name"]))
-        if not name:
-            continue
-        table = by_key.get(key)
-        if table is None:
-            continue
-        table.attributes.append(
-            SourceAttribute(
-                name=name,
-                data_type=_text(cells, attribute_cols["data_type"])
-                or _text(cells, attribute_cols["avro_type"]),
-                description=_text(cells, attribute_cols["description"]),
-                pk=_cell(cells, attribute_cols["pk"]).upper() == "Y",
+    loaded = False
+    for sheet in wanted[1:]:
+        attribute_rows, attribute_red = read_sheets(xlsx_path, [sheet])[sheet]
+        attribute_headers, attribute_start = _split_header(attribute_rows, attribute_titles)
+        attribute_cols = _attribute_columns(attribute_headers)
+        for index, cells in enumerate(attribute_rows[attribute_start:], start=attribute_start):
+            key = (
+                _identifier(cells, attribute_cols["schema"]).upper(),
+                _identifier(cells, attribute_cols["table"]).upper(),
             )
-        )
+            if attribute_red[index]:
+                if any(key):
+                    red_attribute_keys.add(key)
+                continue
+            name = _unquoted(_identifier(cells, attribute_cols["name"]))
+            if not name:
+                continue
+            table = by_key.get(key)
+            if table is None:
+                continue
+            table.attributes.append(
+                SourceAttribute(
+                    name=name,
+                    data_type=_text(cells, attribute_cols["data_type"])
+                    or _text(cells, attribute_cols["avro_type"]),
+                    description=_text(cells, attribute_cols["description"]),
+                    pk=_cell(cells, attribute_cols["pk"]).upper() == "Y",
+                )
+            )
+        loaded = loaded or bool(attribute_cols["name"])
+    if not loaded:
+        raise KeyError("Листы с атрибутами ({}) не распознаны.".format(SHEET_ATTRIBUTES))
     return [
         table for table in tables
         if table.attributes
         or (table.schema.upper(), table.table.upper()) not in red_attribute_keys
     ]
+
+
+def _split_schema_table(value: str) -> Tuple[str, str]:
+    text = str(value or "").strip()
+    if "." in text:
+        schema, _, table = text.rpartition(".")
+        return schema.strip(), table.strip()
+    return "", text
+
+
+def _load_description(xlsx_path: str) -> List[SourceTable]:
+    rows, red = read_sheets(xlsx_path, [SHEET_DESCRIPTION])[SHEET_DESCRIPTION]
+    headers, start = _split_header(rows, _DESCRIPTION_TITLES)
+    cols = _description_columns(headers)
+    if not cols["name"] or not cols["data_type"] or not cols["tgt_table"]:
+        raise KeyError(
+            "На листе {!r} не найдены колонки атрибутов "
+            "(Таблица таргет / Атрибуты источника / Тип данных).".format(SHEET_DESCRIPTION)
+        )
+    tables: List[SourceTable] = []
+    by_tgt = {}
+    for index, cells in enumerate(rows[start:], start=start):
+        name = _unquoted(_identifier(cells, cols["name"]))
+        tgt = _identifier(cells, cols["tgt_table"])
+        if not name or not tgt.upper().endswith("_TGT"):
+            continue
+        table = by_tgt.get(tgt)
+        if table is None:
+            schema, source_table = _split_schema_table(_cell(cells, cols["schema_table"]))
+            if not source_table:
+                source_table = _identifier(cells, cols["table"])
+            table = SourceTable(schema=schema, table=source_table, tgt_table=tgt)
+            tables.append(table)
+            by_tgt[tgt] = table
+        attribute = SourceAttribute(
+            name=name,
+            data_type=_text(cells, cols["data_type"]),
+            pk=_cell(cells, cols["pk"]).upper() == "Y",
+        )
+        if red[index]:
+            table.stg_attributes.append(attribute)
+        else:
+            table.attributes.append(attribute)
+    for table in tables:
+        if not table.schema:
+            base = table.tgt_table.strip()
+            table.schema = base[4:] if base.upper().startswith("ODS_") else base
+    return tables
+
+
+def load_source_tables(xlsx_path: str) -> List[SourceTable]:
+    found = sheet_names(xlsx_path)
+    if SHEET_TABLES in found:
+        return _load_standard(xlsx_path)
+    if SHEET_DESCRIPTION in found:
+        return _load_description(xlsx_path)
+    raise KeyError(
+        "Не найден ни лист {!r}, ни лист {!r}. Доступные листы: {}".format(
+            SHEET_TABLES, SHEET_DESCRIPTION, ", ".join(found)
+        )
+    )

@@ -7,7 +7,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from generator import (GeneratorSettings, generate_ddl_for_table, generate_master_workflow_xml,
-                       generate_stage_xml, generate_workflow_xml, load_source_tables)
+                       generate_process_sql, generate_stage_xml, generate_workflow_xml,
+                       load_source_tables)
 
 STAGES = ("SRC", "DLT", "TGT")
 
@@ -16,14 +17,19 @@ _NAV_KEYS = ("Left", "Right", "Up", "Down", "Home", "End", "Prior", "Next",
              "Meta_L", "Meta_R")
 
 
-def build_process_ids(starts):
+def build_process_ids(tables, start_id):
+    """Один начальный ID: SRC=n, DLT=n+1, TGT=n+2, следующая таблица n+3 ..."""
+    text = str("" if start_id is None else start_id).strip()
+    if not text.isdigit():
+        return {}
+    base = int(text)
     parsed = {}
-    for table, value in starts.items():
-        text = str("" if value is None else value).strip()
-        if text.isdigit():
-            base = int(text)
-            for offset, stage in enumerate(STAGES):
-                parsed[(table, stage)] = base + offset
+    offset = 0
+    for table in tables:
+        key = table.table.strip().upper()
+        for stage in STAGES:
+            parsed[(key, stage)] = base + offset
+            offset += 1
     return parsed
 
 
@@ -71,7 +77,7 @@ def clean_schema_dirs(out_dir, targets, log):
 
 def generate_tables(excel_path, out_dir, settings, table_names=None, log=None,
                     generate_mappings=True, generate_ddl=True, generate_workflow=True,
-                    generate_master=True, clean_output=False):
+                    generate_master=True, write_process_sql=True, clean_output=False):
     log = log or (lambda message: None)
     tables = load_source_tables(excel_path)
     if not tables:
@@ -158,6 +164,17 @@ def generate_tables(excel_path, out_dir, settings, table_names=None, log=None,
             for warning in warnings:
                 log("[ВНИМАНИЕ] (управляющий поток {}): {}".format(schema, warning))
             written.append(wf_path)
+    if write_process_sql and targets:
+        sql_text = generate_process_sql(targets, settings)
+        if sql_text:
+            schemas = sorted({t.schema.strip().upper() or "UNKNOWN" for t in targets})
+            sql_dir = os.path.join(out_dir, "+".join(schemas), "sql")
+            os.makedirs(sql_dir, exist_ok=True)
+            sql_path = os.path.join(sql_dir, "dwh_process.sql")
+            with open(sql_path, "wb") as stream:
+                stream.write(sql_text.encode("utf-8"))
+            log("Создан: {}".format(sql_path))
+            written.append(sql_path)
     return written
 
 
@@ -171,10 +188,11 @@ class App(tk.Tk):
         self.tables = []
         self.checked = set()
         self.process_ids = {}
-        self.process_starts = {}
+        self.process_start = None
         self.mappings_var = tk.BooleanVar(value=True)
         self.ddl_var = tk.BooleanVar(value=True)
         self.workflow_var = tk.BooleanVar(value=True)
+        self.process_sql_var = tk.BooleanVar(value=True)
         self.clean_var = tk.BooleanVar(value=True)
         container = ttk.Frame(self, padding=8)
         container.pack(fill=tk.BOTH, expand=True)
@@ -216,6 +234,7 @@ class App(tk.Tk):
         ttk.Checkbutton(buttons, text="Маппинги (XML)", variable=self.mappings_var).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Checkbutton(buttons, text="DDL-скрипты", variable=self.ddl_var).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Checkbutton(buttons, text="Поток (workflow)", variable=self.workflow_var).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Checkbutton(buttons, text="SQL DWH_PROCESS", variable=self.process_sql_var).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Checkbutton(buttons, text="Очищать папки схем перед генерацией", variable=self.clean_var).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Button(buttons, text="Сгенерировать", command=self._generate).pack(side=tk.LEFT, padx=8)
         self.log_text = tk.Text(container, height=9, wrap="word")
@@ -279,7 +298,6 @@ class App(tk.Tk):
         self.checked = {t.table for t in self.tables}
         known = {t.table.strip().upper() for t in self.tables}
         self.process_ids = {k: v for k, v in self.process_ids.items() if k[0] in known}
-        self.process_starts = {k: v for k, v in self.process_starts.items() if k in known}
         self.tree.delete(*self.tree.get_children())
         for t in self.tables:
             self.tree.insert(
@@ -297,54 +315,40 @@ class App(tk.Tk):
         dialog.title("Process ID ворклетов")
         dialog.transient(self)
         dialog.grab_set()
-        wrapper = ttk.Frame(dialog, padding=8)
+        dialog.resizable(False, False)
+        wrapper = ttk.Frame(dialog, padding=10)
         wrapper.pack(fill=tk.BOTH, expand=True)
-        defaults = GeneratorSettings()
         ttk.Label(wrapper, text=(
-            "Таблиц: {}. Для каждой таблицы укажите начальный $$wk_PROCESS_ID — он достанется ворклету SRC,\n"
-            "DLT и TGT получат следующие два значения (например, 100 → SRC 100, DLT 101, TGT 102).\n"
-            "Пусто или не число — для таблицы берутся значения по умолчанию (заглушка)."
-        ).format(len(self.tables))).grid(row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 6))
-        canvas = tk.Canvas(wrapper, highlightthickness=0)
-        vsb = ttk.Scrollbar(wrapper, orient=tk.VERTICAL, command=canvas.yview)
-        inner = ttk.Frame(canvas)
-        inner.bind("<Configure>", lambda event: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0, 0), window=inner, anchor="nw")
-        canvas.configure(yscrollcommand=vsb.set)
-        canvas.grid(row=1, column=0, sticky=tk.NSEW)
-        vsb.grid(row=1, column=1, sticky=tk.NS)
-        wrapper.rowconfigure(1, weight=1)
-        wrapper.columnconfigure(0, weight=1)
-        for col, title in enumerate(("Таблица (схема)", "Начальный ID (SRC)")):
-            ttk.Label(inner, text=title).grid(row=0, column=col, sticky=tk.W, padx=4, pady=(0, 4))
-        fields = {}
-        for row, table in enumerate(self.tables, start=1):
-            key = table.table.strip().upper()
-            if key in self.process_starts:
-                initial = str(self.process_starts[key])
-            else:
-                initial = str(defaults.wk_process_id_src)
-            ttk.Label(inner, text="{} ({})".format(table.table, table.schema)).grid(
-                row=row, column=0, sticky=tk.W, padx=4, pady=1)
-            var = tk.StringVar(value=initial)
-            ttk.Entry(inner, textvariable=var, width=14).grid(row=row, column=1, padx=4, pady=1)
-            fields[key] = var
+            "Таблиц: {}. Укажите один начальный $$wk_PROCESS_ID.\n"
+            "Он достанется маппингу SRC первой таблицы, далее значения идут подряд:\n"
+            "DLT = +1, TGT = +2, SRC следующей таблицы = +3 и т.д.\n"
+            "Пусто или не число — для всех таблиц берутся заглушки по умолчанию."
+        ).format(len(self.tables))).grid(row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 8))
+        start_var = tk.StringVar(value=str(self.process_start) if self.process_start else "")
+        ttk.Label(wrapper, text="Начальный ID (SRC первой таблицы):").grid(
+            row=1, column=0, sticky=tk.W)
+        entry = ttk.Entry(wrapper, textvariable=start_var, width=24)
+        entry.grid(row=1, column=1, sticky=tk.EW, padx=(8, 0))
+        wrapper.columnconfigure(1, weight=1)
         buttons = ttk.Frame(wrapper)
-        buttons.grid(row=2, column=0, columnspan=2, sticky=tk.E, pady=(8, 0))
+        buttons.grid(row=2, column=0, columnspan=2, sticky=tk.E, pady=(10, 0))
 
         def on_ok():
-            self.process_starts = {
-                key: int(var.get().strip()) for key, var in fields.items()
-                if var.get().strip().isdigit()
-            }
-            self.process_ids = build_process_ids(self.process_starts)
-            self.log(
-                "Process ID ворклетов: задано таблиц: {} (SRC = n, DLT = n+1, TGT = n+2; "
-                "остальные — по умолчанию).".format(len(self.process_starts)))
+            text = start_var.get().strip()
+            self.process_start = int(text) if text.isdigit() else None
+            self.process_ids = build_process_ids(self.tables, self.process_start)
+            if self.process_start is not None:
+                last = self.process_start + 3 * len(self.tables) - 1
+                self.log(
+                    "Process ID ворклетов: {}…{} (по 3 на таблицу: SRC = n, DLT = n+1, TGT = n+2)."
+                    .format(self.process_start, last))
+            else:
+                self.log("Process ID ворклетов: не заданы — используются значения по умолчанию.")
             dialog.destroy()
 
         ttk.Button(buttons, text="OK", command=on_ok).pack(side=tk.RIGHT)
-        dialog.geometry("420x420")
+        entry.focus_set()
+        dialog.bind("<Return>", lambda event: on_ok())
         dialog.wait_window()
 
     def _on_click(self, event):
@@ -386,6 +390,7 @@ class App(tk.Tk):
             generate_ddl=self.ddl_var.get(),
             generate_workflow=self.workflow_var.get(),
             generate_master=self.workflow_var.get(),
+            write_process_sql=self.process_sql_var.get(),
             clean_output=self.clean_var.get(),
         )
         if written:
@@ -406,6 +411,9 @@ def main(argv=None):
     parser.add_argument("--no-ddl", action="store_true", help="не генерировать DDL-скрипты")
     parser.add_argument("--no-workflow", action="store_true", help="не генерировать поток (workflow)")
     parser.add_argument("--no-master", action="store_true", help="не генерировать управляющий поток")
+    parser.add_argument("--no-process-sql", action="store_true",
+                        help="не генерировать SQL-скрипт DWH_PROCESS")
+    parser.add_argument("--process-id", help="начальный $$wk_PROCESS_ID (SRC первой таблицы); далее значения идут подряд")
     clean_group = parser.add_mutually_exclusive_group()
     clean_group.add_argument("--clean", dest="clean", action="store_true",
                              help="очистить каталоги xml/ddl выбранных схем перед генерацией (по умолчанию)")
@@ -418,9 +426,14 @@ def main(argv=None):
         return 0
     if not args.excel or not args.out:
         parser.error("--headless требует --excel и --out")
+    tables_for_ids = load_source_tables(args.excel)
+    if args.only:
+        selected = set(args.only)
+        tables_for_ids = [t for t in tables_for_ids if t.table in selected]
     settings = GeneratorSettings(
         folder_name=args.folder,
         repository_name=args.repository,
+        wk_process_id_map=build_process_ids(tables_for_ids, args.process_id) or None,
     )
     written = generate_tables(
         args.excel,
@@ -432,6 +445,7 @@ def main(argv=None):
         generate_ddl=not args.no_ddl,
         generate_workflow=not args.no_workflow,
         generate_master=not args.no_master,
+        write_process_sql=not args.no_process_sql,
         clean_output=args.clean,
     )
     return 0 if written else 1
