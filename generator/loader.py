@@ -271,6 +271,7 @@ def _load_description(xlsx_path: str) -> List[SourceTable]:
         if not table.schema:
             base = table.tgt_table.strip()
             table.schema = base[4:] if base.upper().startswith("ODS_") else base
+        table.workflow = "ODS_{}_{}".format(table.schema.strip(), table.table.strip())
     return tables
 
 

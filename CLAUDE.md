@@ -69,10 +69,10 @@ Headers of sheets are searched in the **first 5 rows** (the header block may spa
 
 - Base name (`_ods_base` in `models.py`) — the incremental name: `ODS_..._INC`/`ODS_..._SRC` → cut the suffix. If the incremental column is empty, the target table `ODS_..._TGT` is used (description format relies on this); if both empty — `ODS_<Schema>_<Table>_INC`.
 - Mappings: `MAP_<src/dlt/tgt name>`; worklets: `wk_<src name without _SRC>_SRC/_DLT/_TGT`; DDL file: `<src name without _SRC>.sql`.
-- **Table workflow**: `wf_ + workflow_stem` (`models.py`):
+- **Table workflow**: `wf_ + workflow_stem` (`models.py`; `workflow_stem` uses `table.workflow` when set, else `_ods_base`):
   - new format (the incremental column value ends with `_SRC`) → team suffix is included: `wf_ODS_EXAMPLE_TABLE1_SM2`;
   - old format → as before: `wf_ODS_<Schema>_<Table>` (base_name);
-  - description format → from the target: `wf_ODS_SCT_TROK_CSSCEFI`.
+  - description format → from "Таблица SCT" (`<schema>.<source table>`, e.g. `TROK_SCT.CSSCEFI`): `_load_description` sets `table.workflow = "ODS_" + schema + "_" + table` → `wf_ODS_TROK_SCT_CSSCEFI` (mappings/DDL stay literal from the target name `ODS_SCT_TROK_CSSCEFI_*`).
 - **Control workflow** starts table workflows by name: command `pmcmd startworkflow ... wf_ODS_$$wf_TAB_NAME`, and `$$wf_TAB_NAME` comes from the table list (`master_workflow_generator.py`) — this list is **always kept in sync** with workflow_stem. If you change the workflow naming rule, change it there too.
 - `wf_load_prm_ODS_<SCHEMA>` — control workflow name; independent of the format.
 

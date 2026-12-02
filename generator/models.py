@@ -51,6 +51,11 @@ class SourceTable:
 
     @property
     def workflow_stem(self) -> str:
+        workflow = self.workflow.strip()
+        if workflow:
+            if workflow.upper().startswith("WF_"):
+                workflow = workflow[3:]
+            return workflow
         return self._ods_base
 
     @property
